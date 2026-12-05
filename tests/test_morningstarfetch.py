@@ -72,7 +72,7 @@ def fake_sync_clients(monkeypatch):
     "latest_stored_date",
     [date(2026, 9, 30), "2026-09-30", "2026-09-30T00:00:00Z"],
 )
-def test_unattended_sync_fetches_from_latest_date_and_writes_only_new_daily_closes(
+def test_unattended_sync_compares_full_history_and_skips_unchanged_daily_closes(
     fake_sync_clients, capsys, latest_stored_date
 ):
     state = fake_sync_clients(
@@ -91,7 +91,7 @@ def test_unattended_sync_fetches_from_latest_date_and_writes_only_new_daily_clos
 
     asyncio.run(morningstarfetch.morningstarasync())
 
-    assert state.fetch_calls == [("F00000XPTP", date(2026, 9, 30))]
+    assert state.fetch_calls == [("F00000XPTP", date(1900, 1, 1))]
     assert state.funds_added == [state.fund]
     assert state.requested_symbols == ["RBOT"]
     assert state.requested_currencies == ["USD"]
@@ -137,10 +137,11 @@ def test_unattended_sync_propagates_fetch_failure_without_reporting_empty_sync(
         asyncio.run(morningstarfetch.morningstarasync())
 
     assert raised.value is failure
-    assert state.fetch_calls == [("F00000XPTP", date(2026, 7, 31))]
+    assert state.fetch_calls == [("F00000XPTP", date(1900, 1, 1))]
     assert state.written_records == []
     assert state.closed_clients == ["api", "morningstar"]
     assert "price records to sync:" not in capsys.readouterr().out
+    assert state.funds_added == []
 
 
 def test_eur_source_is_read_and_written_in_eur_without_changing_the_price(fake_sync_clients):
@@ -154,3 +155,32 @@ def test_eur_source_is_read_and_written_in_eur_without_changing_the_price(fake_s
     assert state.written_records == [
         MinimalPriceRecord("RBOT", 168.20142, date(2026, 12, 4), currency="EUR")
     ]
+
+
+def test_old_gaps_and_corrections_are_synced_even_before_the_latest_date(fake_sync_clients):
+    state = fake_sync_clients(
+        existing_records=[
+            MinimalPriceRecord("RBOT", 9.0, date(2026, 12, 2)),
+            MinimalPriceRecord("RBOT", 10.0, date(2026, 12, 4)),
+        ],
+        source_records=[
+            MorningStarSeries(date=date(2026, 12, 1), close=8.5),
+            MorningStarSeries(date=date(2026, 12, 2), close=9.5),
+            MorningStarSeries(date=date(2026, 12, 4), close=10.004),
+        ],
+    )
+    asyncio.run(morningstarfetch.morningstarasync())
+    assert state.written_records == [
+        MinimalPriceRecord("RBOT", 8.5, date(2026, 12, 1)),
+        MinimalPriceRecord("RBOT", 9.5, date(2026, 12, 2)),
+    ]
+
+
+def test_matching_rounded_prices_do_not_cause_any_writes(fake_sync_clients):
+    state = fake_sync_clients(
+        existing_records=[MinimalPriceRecord("RBOT", 10.01, date(2026, 12, 4))],
+        source_records=[MorningStarSeries(date=date(2026, 12, 4), close=10.005)],
+    )
+    asyncio.run(morningstarfetch.morningstarasync())
+    assert state.written_records == []
+    assert state.funds_added == []

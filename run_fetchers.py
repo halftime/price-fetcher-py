@@ -9,6 +9,29 @@ import bullionstarfetch
 import fxfetch
 import morningstarfetch
 from fxclient import FxClient
+from mywebapi import MyWebApi
+from pricerecord import FxRecord, MinimalPriceRecord
+
+
+async def load_existing_records(
+    api_url: str | None,
+) -> tuple[list[FxRecord], dict[str, list[MinimalPriceRecord]]]:
+    """Complete every API history read before any fetcher can upload changes."""
+    api = MyWebApi(main_api_url=api_url)
+    try:
+        fx_records = await api.get_fx_records()
+        prices = {}
+        for fund in morningstarfetch.UCITS_FUNDS:
+            prices[fund.symbol] = await api.get_sorted_pricerecs(
+                fund.symbol,
+                currency=morningstarfetch.MorningstarClient.get_price_currency(fund.morningStarId),
+            )
+        for metal in bullionstarfetch.PRECIOUS_METALS_LIST:
+            prices[metal.symbol] = await api.get_sorted_pricerecs(metal.symbol, currency="EUR")
+        print(f"Read {len(fx_records)} FX records and {sum(map(len, prices.values()))} price records.", flush=True)
+        return fx_records, prices
+    finally:
+        await api.close()
 
 
 async def run_all(
@@ -16,10 +39,12 @@ async def run_all(
     fx_start_date: date = FxClient.FIRST_ECB_DATE,
     fx_end_date: date | None = None,
 ):
+    print("Reading all existing API records before syncing...", flush=True)
+    existing_fx, existing_prices = await load_existing_records(api_url)
     stages = [
-        ("FX", lambda: fxfetch.main(api_url, fx_start_date, fx_end_date)),
-        ("Morningstar", lambda: morningstarfetch.morningstarasync(api_url=api_url)),
-        ("BullionStar", lambda: bullionstarfetch.main(api_url=api_url)),
+        ("FX", lambda: fxfetch.main(api_url, fx_start_date, fx_end_date, existing_records=existing_fx)),
+        ("Morningstar", lambda: morningstarfetch.morningstarasync(api_url=api_url, existing_prices=existing_prices)),
+        ("BullionStar", lambda: bullionstarfetch.main(api_url=api_url, existing_prices=existing_prices)),
     ]
     for name, run in stages:
         print(f"Running {name} fetcher...", flush=True)

@@ -7,6 +7,7 @@ from bullionstarreply import BullionStarReply
 from mywebapi import MyWebApi
 from preciousmetals import PRECIOUS_METALS_LIST
 from pricerecord import MinimalPriceRecord, normalize_currency
+from recordsync import changed_prices
 
 
 async def fetch_bullionstar_spot_price(
@@ -42,29 +43,38 @@ async def fetch_bullionstar_spot_price(
     return prices
 
 
-async def main(api_url: str | None = None):
+async def main(
+    api_url: str | None = None, *,
+    existing_prices: dict[str, list[MinimalPriceRecord]] | None = None,
+):
     api = MyWebApi(main_api_url=api_url)
     client = httpx.AsyncClient(timeout=30, follow_redirects=True)
     currency = "EUR"
     try:
+        if existing_prices is None:
+            existing_prices = {
+                metal.symbol: await api.get_sorted_pricerecs(metal.symbol, currency=currency)
+                for metal in PRECIOUS_METALS_LIST
+            }
         for metal in PRECIOUS_METALS_LIST:
-            await api.add_precious_metal(metal)
-            existing = await api.get_sorted_pricerecs(metal.symbol, currency=currency)
-            latest_date = existing[-1].date if existing else None
             prices = await fetch_bullionstar_spot_price(
                 fromIndex=metal.symbol, toIndex=currency, client=client
             )
-            count = 0
-            for record_date, price in sorted(prices.items()):
-                if latest_date is not None and record_date <= latest_date:
-                    continue
-                response = await api.add_price_record(MinimalPriceRecord(
+            source_records = [
+                MinimalPriceRecord(
                     symbol=metal.symbol, price=price, date=record_date, currency=currency
-                ))
+                )
+                for record_date, price in sorted(prices.items())
+            ]
+            records = changed_prices(source_records, existing_prices[metal.symbol])
+            print(f"{metal.symbol}/{currency} ; price records to sync: {len(records)}")
+            if records:
+                await api.add_precious_metal(metal)
+            for record in records:
+                response = await api.add_price_record(record)
                 if response.status_code not in (201, 409):
-                    raise RuntimeError(f"Failed to sync {metal.symbol} on {record_date}: HTTP {response.status_code}")
-                count += 1
-            print(f"{metal.symbol}/{currency} ; synced {count} price records")
+                    raise RuntimeError(f"Failed to sync {metal.symbol} on {record.date}: HTTP {response.status_code}")
+            print(f"{metal.symbol}/{currency} ; synced {len(records)} price records")
     finally:
         try:
             await client.aclose()

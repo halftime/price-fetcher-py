@@ -73,3 +73,40 @@ def test_bullion_sync_preserves_eur_and_closes_clients_even_on_failure(monkeypat
         asyncio.run(bullionstarfetch.main())
     assert state.written == [MinimalPriceRecord("XAU", 2010.5, date(2026, 12, 4), currency="EUR")]
     assert state.closed == ["source", "api"]
+
+
+def test_bullion_sync_repairs_old_gaps_and_updates_using_the_runner_snapshot(monkeypatch):
+    written = []
+    snapshot = {"XAU": [
+        MinimalPriceRecord("XAU", 2000, date(2026, 12, 3), currency="EUR"),
+        MinimalPriceRecord("XAU", 2010.5, date(2026, 12, 4), currency="EUR"),
+    ]}
+
+    class FakeApi:
+        def __init__(self, **kwargs):
+            pass
+
+        async def get_sorted_pricerecs(self, *args, **kwargs):
+            pytest.fail("The runner's snapshot must be reused")
+
+        async def add_precious_metal(self, metal):
+            pass
+
+        async def add_price_record(self, record):
+            written.append(record)
+            return httpx.Response(409)
+
+        async def close(self):
+            pass
+
+    async def fetch(**kwargs):
+        return {date(2026, 12, 1): 1900, date(2026, 12, 3): 2001.25, date(2026, 12, 4): 2010.504}
+
+    monkeypatch.setattr(bullionstarfetch, "MyWebApi", FakeApi)
+    monkeypatch.setattr(bullionstarfetch, "fetch_bullionstar_spot_price", fetch)
+    monkeypatch.setattr(bullionstarfetch, "PRECIOUS_METALS_LIST", [PreciousMetal(symbol="XAU", name="Gold")])
+    asyncio.run(bullionstarfetch.main(existing_prices=snapshot))
+    assert written == [
+        MinimalPriceRecord("XAU", 1900, date(2026, 12, 1), currency="EUR"),
+        MinimalPriceRecord("XAU", 2001.25, date(2026, 12, 3), currency="EUR"),
+    ]

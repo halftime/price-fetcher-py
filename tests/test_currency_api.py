@@ -101,3 +101,27 @@ def test_fx_conflicts_are_retried_and_persistent_conflicts_fail(recovers):
 def test_invalid_currency_is_rejected(currency):
     with pytest.raises(ValueError):
         MinimalPriceRecord("V3AA", 8.3, date(2026, 12, 4), currency=currency)
+
+
+def test_fx_history_reads_all_pairs_and_normalizes_dates_and_order():
+    def handler(request):
+        assert request.method == "GET"
+        assert request.url.path == "/fxrecords"
+        return httpx.Response(200, json=[
+            {"baseCurrency": "USD", "quoteCurrency": "EUR", "date": "2026-12-04", "rate": 0.92584},
+            {"baseCurrency": "eur", "quoteCurrency": "usd", "date": "2026-12-03T00:00:00Z", "rate": 1.08},
+        ])
+    assert with_api(handler, lambda api: api.get_fx_records()) == [
+        FxRecord("EUR", "USD", date(2026, 12, 3), 1.08),
+        FxRecord("USD", "EUR", date(2026, 12, 4), 0.92584),
+    ]
+
+
+def test_empty_fx_history_is_a_successful_empty_array():
+    assert with_api(lambda request: httpx.Response(200, json=[]), lambda api: api.get_fx_records()) == []
+
+
+@pytest.mark.parametrize("status", [404, 500])
+def test_fx_history_failure_is_not_treated_as_an_empty_database(status):
+    with pytest.raises(RuntimeError, match=str(status)):
+        with_api(lambda request: httpx.Response(status), lambda api: api.get_fx_records())

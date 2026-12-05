@@ -135,3 +135,15 @@ class MyWebApi:
         )
         # FX conflicts are retryable failures; updates return HTTP 200.
         return self._expect(response, (200, 201))
+
+    async def get_fx_records(self) -> list[FxRecord]:
+        response = await self._request("GET", "/fxrecords")
+        self._expect(response, (200,))
+        records = [
+            FxRecord(
+                baseCurrency=item["baseCurrency"], quoteCurrency=item["quoteCurrency"],
+                date=self._to_date(item["date"]), rate=item["rate"],
+            )
+            for item in response.json()
+        ]
+        return sorted(records, key=lambda record: (record.baseCurrency, record.quoteCurrency, record.date))

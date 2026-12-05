@@ -21,10 +21,15 @@ Or run the Python entry point on any platform:
 python run_fetchers.py
 ```
 
-The order is FX, Morningstar funds, then BullionStar precious metals. FX is uploaded
-first so the API can serve converted prices. A failure stops the run and returns a
-nonzero exit code. The Windows launcher works from any directory and forwards its
-arguments and exit code.
+The runner first reads all stored FX records from `/fxrecords` and the complete
+price history of every configured fund and metal. All these API reads must succeed
+before any uploads begin. That snapshot is reused by each fetcher.
+
+The upload order is FX, Morningstar funds, then BullionStar precious metals. FX is
+uploaded first so the API can serve converted prices. Only missing or changed
+records are submitted. A failure stops the run and returns a nonzero exit code.
+The Windows launcher works from any directory and forwards its arguments and exit
+code. Each standalone fetcher also reads its existing API records before syncing.
 
 The default API URL is `http://192.168.129.222:8080`. Override it with `PRICE_API_URL`
 or the runner's `--api-url` option. For example, to refresh a recent FX date range:
@@ -34,8 +39,9 @@ or the runner's `--api-url` option. For example, to refresh a recent FX date ran
 ```
 
 Use `--fx-end-date YYYY-MM-DD` to set the final FX date; otherwise it is today.
-These date options affect FX only. Fund and metal fetchers resume after the latest
-price already stored for each ticker, or fetch full history when no records exist.
+These date options affect FX only. Fund and metal fetchers compare their full
+source histories against the stored dates and values, so they also repair older
+gaps and corrections instead of only appending dates after the latest record.
 
 Run the fetchers separately:
 
@@ -60,14 +66,24 @@ It posts separate USD/EUR records to `/addfxrecord`; a rate of `0.92` means 1 US
 The API requires an exact-date rate when converting a stored price; a missing rate
 returns HTTP 422 rather than an unconverted value.
 
-There is no public FX read endpoint. Consequently, the FX fetcher upserts the
-requested date range on every run instead of relying on a server-side latest date.
+The FX fetcher reads `/fxrecords`, compares records by base currency, quote
+currency, date, and full rate value, and uploads only missing or changed rates
+within the requested source date range. Reverse pairs remain separate records.
 The default range starts January 4, 1999, to support historical price imports.
 Use `--fx-start-date` on the runner, or `--start-date` on the FX script, for shorter
-routine updates after the initial backfill. Re-running a range is safe: FX inserts
-return HTTP 201 and updates return HTTP 200. FX HTTP 409 is retried and ultimately
+routine updates after the initial backfill. Re-running a range skips unchanged
+records: FX inserts return HTTP 201 and updates return HTTP 200. FX HTTP 409 is retried and ultimately
 fails if it persists. Price HTTP 409 means the existing price and currency were
 updated successfully.
+
+Price comparisons match the API's two-decimal rounding with halfway values rounded
+away from zero. For example, a source value of `8.319` matches an API value of
+`8.32`, avoiding repeated uploads of an unchanged price. When a change is detected,
+the full source value is submitted without rounding. Differences hidden by the
+API's read rounding cannot be detected from these responses. Price reads also
+return the requested currency, so they do not reveal a different underlying stored
+currency when the API converts it. Comparison does not delete API records that are
+absent from a source response.
 
 The unused `pricecache.py` module and its SQLAlchemy dependency have been removed.
 No local database or FX checkpoint is needed; resetting the API database can be

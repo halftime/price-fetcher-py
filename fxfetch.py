@@ -4,17 +4,23 @@ from datetime import date
 
 from fxclient import FxClient
 from mywebapi import MyWebApi
+from pricerecord import FxRecord
+from recordsync import changed_fx
 
 
 async def main(
     api_url: str | None = None,
     start_date: date = FxClient.FIRST_ECB_DATE,
     end_date: date | None = None,
+    *, existing_records: list[FxRecord] | None = None,
 ):
     api = MyWebApi(main_api_url=api_url)
     client = FxClient()
     try:
+        if existing_records is None:
+            existing_records = await api.get_fx_records()
         records = await client.fetch_usd_eur_history(start_date=start_date, end_date=end_date)
+        records = changed_fx(records, existing_records)
         print(f"USD/EUR ; FX records to sync: {len(records)}")
         for record in records:
             response = await api.add_fx_record(record)

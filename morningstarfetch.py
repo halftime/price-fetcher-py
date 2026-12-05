@@ -3,20 +3,9 @@ from ucitsfunds import UCITS_FUNDS
 from mywebapi import MyWebApi
 from pricerecord import MinimalPriceRecord
 from morningstarclient import MorningstarClient
+from recordsync import changed_prices
 import httpx
 import asyncio
-
-
-def _coerce_to_date(value) -> date | None:
-    if value is None:
-        return None
-    if isinstance(value, date):
-        return value
-    if isinstance(value, str):
-        if "T" in value:
-            return date.fromisoformat(value.split("T", 1)[0])
-        return date.fromisoformat(value)
-    raise ValueError(f"Unsupported date value type: {type(value)}")
 
 
 async def _sync_price_records_to_api(
@@ -33,23 +22,26 @@ async def _sync_price_records_to_api(
             raise RuntimeError(f"Failed to add {ticker} on {pr.date}: HTTP {httpx_response.status_code}")
 
 
-async def morningstarasync(api_url: str | None = None):
+async def morningstarasync(
+    api_url: str | None = None, *,
+    existing_prices: dict[str, list[MinimalPriceRecord]] | None = None,
+):
     ms_client = MorningstarClient()
     try:
         api = MyWebApi(main_api_url=api_url)
         try:
+            if existing_prices is None:
+                existing_prices = {
+                    fund.symbol: await api.get_sorted_pricerecs(
+                        fund.symbol, currency=ms_client.get_price_currency(fund.morningStarId)
+                    )
+                    for fund in UCITS_FUNDS
+                }
             for f in UCITS_FUNDS:
-                await api.add_fund(f)
                 currency = ms_client.get_price_currency(f.morningStarId)
-                api_existing_pricerecs = await api.get_sorted_pricerecs(f.symbol, currency=currency)
-                latest_api_date = _coerce_to_date(api_existing_pricerecs[-1].date) if api_existing_pricerecs else None
-                if latest_api_date:
-                    print(f"{f.symbol} ; API latest date: {latest_api_date}")
-
-                fetch_start_date = latest_api_date or date(1900, 1, 1)
                 source_series = await ms_client.fetch_price_history(
                     f.morningStarId,
-                    start_date=fetch_start_date,
+                    start_date=date(1900, 1, 1),
                 )
 
                 cached_pricerecords = [
@@ -57,8 +49,9 @@ async def morningstarasync(api_url: str | None = None):
                     for s in source_series
                     if s.close is not None
                 ]
-                if latest_api_date:
-                    cached_pricerecords = [pr for pr in cached_pricerecords if pr.date > latest_api_date]
+                cached_pricerecords = changed_prices(cached_pricerecords, existing_prices[f.symbol])
+                if cached_pricerecords:
+                    await api.add_fund(f)
 
                 await _sync_price_records_to_api(api, f.symbol, cached_pricerecords)
         finally:
