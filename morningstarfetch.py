@@ -28,19 +28,20 @@ async def _sync_price_records_to_api(
         if httpx_response.status_code == 201:
             print(f"Added price record for {ticker} on {pr.date}")
         elif httpx_response.status_code == 409:
-            print(f"Price record for {ticker} on {pr.date} already exists")
+            print(f"Updated price record for {ticker} on {pr.date}")
         else:
-            print(f"Failed to add price record for {ticker} on {pr.date}: {httpx_response.status_code} - {httpx_response.content}")
+            raise RuntimeError(f"Failed to add {ticker} on {pr.date}: HTTP {httpx_response.status_code}")
 
 
-async def morningstarasync():
+async def morningstarasync(api_url: str | None = None):
     ms_client = MorningstarClient()
     try:
-        api = MyWebApi()
+        api = MyWebApi(main_api_url=api_url)
         try:
             for f in UCITS_FUNDS:
                 await api.add_fund(f)
-                api_existing_pricerecs: list[MinimalPriceRecord] = await api.get_sorted_pricerecs(f.symbol)
+                currency = ms_client.get_price_currency(f.morningStarId)
+                api_existing_pricerecs = await api.get_sorted_pricerecs(f.symbol, currency=currency)
                 latest_api_date = _coerce_to_date(api_existing_pricerecs[-1].date) if api_existing_pricerecs else None
                 if latest_api_date:
                     print(f"{f.symbol} ; API latest date: {latest_api_date}")
@@ -52,7 +53,7 @@ async def morningstarasync():
                 )
 
                 cached_pricerecords = [
-                    MinimalPriceRecord(symbol=f.symbol, price=s.close, date=s.date)
+                    MinimalPriceRecord(symbol=f.symbol, price=s.close, date=s.date, currency=currency)
                     for s in source_series
                     if s.close is not None
                 ]
@@ -66,5 +67,4 @@ async def morningstarasync():
         await ms_client.close()
 
 if __name__ == "__main__":
-    #input("Enter to start Morningstar fetch and API sync...")
     asyncio.run(morningstarasync())

@@ -266,6 +266,7 @@ def test_price_history_fetches_daily_prices_without_chart_authentication(securit
     assert url == "https://lt.morningstar.com/api/rest.svc/timeseries_price/t92wz0sj7c"
     assert headers["Referer"] == "https://lt.morningstar.com/"
     assert "Authorization" not in headers
+    public_id = {"F000016OZH": "0P0001LZMT", "F00000XPTP": "0P00018NHV"}.get(security_id, security_id)
     assert params == {
         "currencyId": currency,
         "idtype": "Morningstar",
@@ -274,7 +275,7 @@ def test_price_history_fetches_daily_prices_without_chart_authentication(securit
         "priceType": "PRICE",
         "startDate": "2026-09-30",
         "endDate": "2026-10-10",
-        "id": f"{security_id}]2]0]FOEUR$$ALL",
+        "id": f"{public_id}]2]0]FOEUR$$ALL",
     }
     assert [(item.date, item.close) for item in series] == [(date(2026, 10, 1), 31.4)]
 

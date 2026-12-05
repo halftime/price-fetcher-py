@@ -18,11 +18,17 @@ class MorningstarClient:
     CHART_SERVICE_FIELDS = "open,high,low,close,volume,previousClose"
     CHART_TOKEN_PAGE_URL = "https://www.morningstar.com/funds/xnas/afozx/chart"
     USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"
+    PUBLIC_LISTING_IDS = {
+        "F000016OZH": "0P0001LZMT",  # V3AA USD, IE00BNG8L278
+        "F00000XPTP": "0P00018NHV",  # RBOT USD, IE00BYZK4552
+    }
     PRICE_CURRENCY_BY_SECURITY_ID = {
         # These UCITS ETFs expose listed market prices in USD on the legacy REST endpoint.
         "F000016OZH": "USD",
+        "0P0001LZMT": "USD",
         "F000014VZD": "USD",
         "F00000XPTP": "USD",
+        "0P00018NHV": "USD",
     }
 
     def __init__(self, timeout_seconds: float = 30.0, retries: int = 3, base_delay: float = 1.0):
@@ -107,12 +113,13 @@ class MorningstarClient:
         raise Exception("Morningstar chart token was not found in the token page")
 
     @classmethod
-    def _get_price_currency_id(cls, security_id: str) -> str:
+    def get_price_currency(cls, security_id: str) -> str:
         return cls.PRICE_CURRENCY_BY_SECURITY_ID.get(security_id, "EUR")
 
-    @staticmethod
-    def _build_public_security_query_id(security_id: str) -> str:
-        return f"{security_id}]2]0]FOEUR$$ALL"
+    @classmethod
+    def _build_public_security_query_id(cls, security_id: str) -> str:
+        listing_id = cls.PUBLIC_LISTING_IDS.get(security_id, security_id)
+        return f"{listing_id}]2]0]FOEUR$$ALL"
 
     async def _fetch_public_timeseries(
         self,
@@ -129,7 +136,7 @@ class MorningstarClient:
             "User-Agent": self.USER_AGENT,
         }
         params = {
-            "currencyId": self._get_price_currency_id(security_id),
+            "currencyId": self.get_price_currency(security_id),
             "idtype": "Morningstar",
             "frequency": frequency,
             "outputType": "JSON",

@@ -14,6 +14,7 @@ def sample_price_record(sample_metal):
         "symbol": sample_metal.symbol,  # Should be set to a valid ID in your test DB
         #"investmentId": 1,  # Assuming this ID exists for the test
         "price": 2000.0,
+        "currency": "EUR",
         "date": "2020-01-01"
     }
 

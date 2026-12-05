@@ -25,6 +25,7 @@ def test_get_prices_vwce_records_have_required_fields(base_url):
         assert "date" in record, f"Record missing 'date': {record}"
         assert "symbol" in record, f"Record missing 'symbol': {record}"
         assert "price" in record, f"Record missing 'price': {record}"
+        assert "currency" in record, f"Record missing 'currency': {record}"
 
 
 def test_get_prices_unknown_ticker_returns_404(base_url):

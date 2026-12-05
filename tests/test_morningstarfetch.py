@@ -13,7 +13,7 @@ from seriesdata import MorningStarSeries
 
 @pytest.fixture
 def fake_sync_clients(monkeypatch):
-    def configure(existing_records, source_records=(), fetch_error=None):
+    def configure(existing_records, source_records=(), fetch_error=None, currency="USD"):
         fund = SimpleNamespace(symbol="RBOT", morningStarId="F00000XPTP")
         state = SimpleNamespace(
             fetch_calls=[],
@@ -21,9 +21,13 @@ def fake_sync_clients(monkeypatch):
             requested_symbols=[],
             written_records=[],
             closed_clients=[],
+            requested_currencies=[],
         )
 
         class FakeMorningstarClient:
+            def get_price_currency(self, security_id):
+                return currency
+
             async def fetch_price_history(self, security_id, *, start_date):
                 state.fetch_calls.append((security_id, start_date))
                 if fetch_error is not None:
@@ -37,11 +41,15 @@ def fake_sync_clients(monkeypatch):
                 state.closed_clients.append("morningstar")
 
         class FakeMyWebApi:
+            def __init__(self, **kwargs):
+                pass
+
             async def add_fund(self, value):
                 state.funds_added.append(value)
 
-            async def get_sorted_pricerecs(self, symbol):
+            async def get_sorted_pricerecs(self, symbol, *, currency):
                 state.requested_symbols.append(symbol)
+                state.requested_currencies.append(currency)
                 return existing_records
 
             async def add_price_record(self, record):
@@ -86,6 +94,7 @@ def test_unattended_sync_fetches_from_latest_date_and_writes_only_new_daily_clos
     assert state.fetch_calls == [("F00000XPTP", date(2026, 9, 30))]
     assert state.funds_added == [state.fund]
     assert state.requested_symbols == ["RBOT"]
+    assert state.requested_currencies == ["USD"]
     assert state.written_records == [
         MinimalPriceRecord("RBOT", 11.0, date(2026, 10, 1)),
         MinimalPriceRecord("RBOT", 12.0, date(2026, 10, 2)),
@@ -132,3 +141,16 @@ def test_unattended_sync_propagates_fetch_failure_without_reporting_empty_sync(
     assert state.written_records == []
     assert state.closed_clients == ["api", "morningstar"]
     assert "price records to sync:" not in capsys.readouterr().out
+
+
+def test_eur_source_is_read_and_written_in_eur_without_changing_the_price(fake_sync_clients):
+    state = fake_sync_clients(
+        existing_records=[],
+        source_records=[MorningStarSeries(date=date(2026, 12, 4), close=168.20142)],
+        currency="EUR",
+    )
+    asyncio.run(morningstarfetch.morningstarasync())
+    assert state.requested_currencies == ["EUR"]
+    assert state.written_records == [
+        MinimalPriceRecord("RBOT", 168.20142, date(2026, 12, 4), currency="EUR")
+    ]
