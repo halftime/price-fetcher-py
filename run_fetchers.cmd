@@ -5,3 +5,4 @@ python run_fetchers.py %*
 set "fetchExitCode=%ERRORLEVEL%"
 popd
 exit /b %fetchExitCode%
+pause

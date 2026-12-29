@@ -1,6 +1,8 @@
 import asyncio
+import json
 import re
 from datetime import date
+from xml.etree import ElementTree
 
 import httpx
 
@@ -8,6 +10,10 @@ from seriesdata import MorningStarSeries
 
 
 class MorningstarFetchError(RuntimeError):
+    pass
+
+
+class _MorningstarAuthorizationError(MorningstarFetchError):
     pass
 
 
@@ -99,6 +105,27 @@ class MorningstarClient:
         if response.status_code != 200:
             raise Exception(f"Morningstar token page returned HTTP {response.status_code}")
 
+        # Nuxt pages store maasToken as an index into a flattened JSON array.
+        for script in re.finditer(
+            r"""<script\b(?=[^>]*\bid=["']__NUXT_DATA__["'])[^>]*>(.*?)</script\s*>""",
+            response.text,
+            re.DOTALL | re.IGNORECASE,
+        ):
+            try:
+                nuxt_data = json.loads(script.group(1))
+            except ValueError:
+                continue
+            if not isinstance(nuxt_data, list):
+                continue
+            for item in nuxt_data:
+                token_index = item.get("maasToken") if isinstance(item, dict) else None
+                if type(token_index) is not int or not 0 <= token_index < len(nuxt_data):
+                    continue
+                token = nuxt_data[token_index]
+                if isinstance(token, str) and token and not any(char.isspace() for char in token):
+                    self._maas_token = token
+                    return self._maas_token
+
         # Current pages use maasToken; older pages used token. Prefer the
         # explicit chart token when the page also contains unrelated tokens.
         for token_key in ("maasToken", "token"):
@@ -146,19 +173,49 @@ class MorningstarClient:
             "id": self._build_public_security_query_id(security_id),
         }
 
-        response = await self._get_with_retry(url, headers=headers, params=params)
-        if response is None:
-            raise MorningstarFetchError(
-                f"Failed to fetch {price_type} history for {security_id}: request failed after retries"
-            )
+        for attempt in range(self.retries + 1):
+            response = await self._get_with_retry(url, headers=headers, params=params)
+            if response is None:
+                raise MorningstarFetchError(
+                    f"Failed to fetch {price_type} history for {security_id}: request failed after retries"
+                )
 
-        if response.status_code != 200:
-            raise MorningstarFetchError(
-                f"Failed to fetch {price_type} history for {security_id}: HTTP {response.status_code}"
-            )
+            if response.status_code != 200:
+                raise MorningstarFetchError(
+                    f"Failed to fetch {price_type} history for {security_id}: HTTP {response.status_code}"
+                )
+
+            try:
+                payload = response.json()
+            except ValueError as ex:
+                # The legacy endpoint reports service errors as XML, even for
+                # HTTP 200 requests with outputType=JSON.
+                try:
+                    service_error = ElementTree.fromstring(response.content)
+                except ElementTree.ParseError:
+                    service_error = None
+                if service_error is not None and service_error.tag == "WebServiceException":
+                    status = service_error.findtext("StatusCode", "unknown")
+                    message = service_error.findtext("StatusMessage", "Unknown service error")
+                    error_type = _MorningstarAuthorizationError if status == "102" else MorningstarFetchError
+                    raise error_type(
+                        f"Failed to fetch {price_type} history for {security_id}: "
+                        f"Morningstar service error {status}: {message}"
+                    ) from ex
+
+                if attempt >= self.retries:
+                    detail = "empty response body" if not response.content.strip() else (
+                        f"invalid JSON response (HTTP {response.status_code}, "
+                        f"Content-Type: {response.headers.get('content-type', 'unknown')})"
+                    )
+                    raise MorningstarFetchError(
+                        f"Failed to parse {price_type} history for {security_id}: {detail} after retries"
+                    ) from ex
+                await asyncio.sleep(self.base_delay * (attempt + 1))
+                continue
+            break
 
         try:
-            payload = response.json()
             security = payload["TimeSeries"]["Security"][0]
             if not isinstance(security, dict):
                 raise TypeError("Expected a security object")
@@ -193,33 +250,56 @@ class MorningstarClient:
         start_date: date,
         end_date: date | None = None,
     ) -> list[MorningStarSeries]:
-        """Fetch daily closing prices from the public endpoint without a chart token."""
-        price_history = await self._fetch_public_timeseries(
-            morningstar_id,
-            start_date=start_date,
-            end_date=end_date or date.today(),
-            price_type="PRICE",
-            frequency="daily",
-        )
+        """Fetch daily closes, using the chart service if legacy authorization fails."""
+        end_date = end_date or date.today()
+        try:
+            price_history = await self._fetch_public_timeseries(
+                morningstar_id,
+                start_date=start_date,
+                end_date=end_date,
+                price_type="PRICE",
+                frequency="daily",
+            )
+        except _MorningstarAuthorizationError as ex:
+            print(f"{ex}; trying daily chart prices")
+            # Use the same listing IDs to preserve each listing's price currency.
+            listing_id = self.PUBLIC_LISTING_IDS.get(morningstar_id, morningstar_id)
+            history_items = await self._fetch_chart_timeseries(
+                listing_id, start_date, end_date, frequency="d", fields="close",
+            )
+            price_history = {}
+            for item in history_items:
+                raw_date = item.get("date")
+                raw_value = item.get("close")
+                if not raw_date or raw_value in (None, ""):
+                    continue
+                try:
+                    history_date = date.fromisoformat(raw_date.split("T", 1)[0])
+                    price_history[history_date] = float(raw_value)
+                except (AttributeError, TypeError, ValueError) as parse_error:
+                    raise MorningstarFetchError(
+                        f"Failed to parse PRICE history for {morningstar_id}: invalid date or price value"
+                    ) from parse_error
         return [
             MorningStarSeries(date=history_date, close=price_history[history_date])
             for history_date in sorted(price_history)
         ]
 
-    async def fetch_chart_history(
+    async def _fetch_chart_timeseries(
         self,
         morningstar_id: str,
         start_date: date,
-        end_date: date | None = None,
-    ) -> list[MorningStarSeries]:
-        """Fetch monthly OHLCV history from Morningstar's chart service."""
-        end_date = end_date or date.today()
-
+        end_date: date,
+        *,
+        frequency: str,
+        fields: str,
+    ) -> list[dict]:
         try:
             maas_token = await self.collect_maas_token(morningstar_id)
         except Exception as ex:
-            print(f"Failed to collect a Morningstar token for {morningstar_id}: {ex}")
-            return []
+            raise MorningstarFetchError(
+                f"Failed to collect a Morningstar token for {morningstar_id}: {ex}"
+            ) from ex
 
         headers = {
             "Accept": "application/json",
@@ -232,8 +312,8 @@ class MorningstarClient:
             "Authorization": f"Bearer {maas_token}",
         }
         params = {
-            "query": f"{morningstar_id}:{self.CHART_SERVICE_FIELDS}",
-            "frequency": "m",
+            "query": f"{morningstar_id}:{fields}",
+            "frequency": frequency,
             "startDate": start_date.isoformat(),
             "endDate": end_date.isoformat(),
             "trackMarketData": "3.6.5",
@@ -242,17 +322,39 @@ class MorningstarClient:
 
         response = await self._get_with_retry(self.CHART_SERVICE_URL, headers=headers, params=params)
         if response is None:
-            print(f"Failed to fetch chart history for {morningstar_id}: request failed after retries")
-            return []
+            raise MorningstarFetchError(
+                f"Failed to fetch chart history for {morningstar_id}: request failed after retries"
+            )
 
         if response.status_code != 200:
-            print(f"Failed to fetch chart history for {morningstar_id}: HTTP {response.status_code}")
-            return []
+            raise MorningstarFetchError(
+                f"Failed to fetch chart history for {morningstar_id}: HTTP {response.status_code}"
+            )
 
         try:
             history_items = response.json()[0]["series"]
+            if not isinstance(history_items, list) or any(not isinstance(item, dict) for item in history_items):
+                raise TypeError("Expected a list of chart history records")
         except (ValueError, KeyError, IndexError, TypeError) as ex:
-            print(f"Failed to parse chart history for {morningstar_id}: {ex}")
+            raise MorningstarFetchError(
+                f"Failed to parse chart history for {morningstar_id}: {ex}"
+            ) from ex
+        return history_items
+
+    async def fetch_chart_history(
+        self,
+        morningstar_id: str,
+        start_date: date,
+        end_date: date | None = None,
+    ) -> list[MorningStarSeries]:
+        """Fetch monthly OHLCV history from Morningstar's chart service."""
+        try:
+            history_items = await self._fetch_chart_timeseries(
+                morningstar_id, start_date, end_date or date.today(),
+                frequency="m", fields=self.CHART_SERVICE_FIELDS,
+            )
+        except MorningstarFetchError as ex:
+            print(ex)
             return []
 
         series: list[MorningStarSeries] = []

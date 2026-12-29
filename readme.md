@@ -60,6 +60,13 @@ public listing IDs for their USD prices. BullionStar explicitly requests and sto
 EUR per troy ounce. Historical reads explicitly request the source currency to
 avoid the API's default EUR conversion while deciding which dates to sync.
 
+Morningstar first requests daily closing prices from the legacy public endpoint.
+If that endpoint returns its XML authorization error (service code 102), the
+fetcher uses daily closes from Morningstar's chart service with the same listing
+IDs. It collects and caches the chart token from the public Morningstar page,
+including the current Nuxt page format. Empty or invalid JSON responses are
+retried; persistent source failures stop the sync with a descriptive error.
+
 The FX fetcher uses [Frankfurter v2 with the ECB provider](https://frankfurter.dev/#filtering-by-provider).
 It posts separate USD/EUR records to `/addfxrecord`; a rate of `0.92` means 1 USD =
 0.92 EUR. It keeps published observation dates without filling weekends or holidays.
